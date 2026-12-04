@@ -43,6 +43,7 @@
 #include "engraving/dom/tie.h"
 #include "engraving/dom/tremolosinglechord.h"
 #include "engraving/dom/utils.h"
+#include "engraving/editing/editduration.h"
 #include "engraving/editing/editkeysig.h"
 #include "engraving/editing/editlyrics.h"
 #include "engraving/editing/editnote.h"
@@ -947,6 +948,247 @@ TEST_F(Engraving_NoteTests, addTieVoice2RepitchMode_34692)
     EXPECT_EQ(is.tick(), Fraction(8, 1));
     EXPECT_EQ(is.track(), 1u);
 
+    delete score;
+}
+
+//---------------------------------------------------------
+///   #34692 extended QA tests (local branch only, never pushed)
+///    "Assert" rows must hold; "Record" rows print the result for the report.
+//---------------------------------------------------------
+
+static void addNote_34692(Score* score, track_idx_t track, const Fraction& tick, DurationType dur)
+{
+    InputState& is = score->inputState();
+    is.setTrack(track);
+    is.setSegment(score->tick2segment(tick, false, SegmentType::ChordRest));
+    is.setDuration(dur);
+    NoteInput::addPitch(score->transactionManager()->currentOrDummyTransaction(), score, 35, false, false);
+}
+
+static MasterScore* readScore_34692(track_idx_t track, const Fraction& farTick)
+{
+    MasterScore* score = ScoreRW::readScore(NOTE_DATA_DIR + u"empty.mscx");
+    score->doLayout();
+    score->inputState().setNoteEntryMode(true);
+    if (farTick >= Fraction(0, 1)) {
+        addNote_34692(score, track, farTick, DurationType::V_QUARTER);
+    }
+    return score;
+}
+
+// enter the far note (unless farTick < 0) and the first note, then press T with tieDur in the given method
+static MasterScore* setupVoiceTie_34692(track_idx_t track, Fraction farTick, Fraction firstTick, DurationType firstDur,
+                                        DurationType tieDur, NoteEntryMethod method)
+{
+    MasterScore* score = readScore_34692(track, farTick);
+    addNote_34692(score, track, firstTick, firstDur);
+
+    InputState& is = score->inputState();
+    is.setNoteEntryMethod(method);
+    is.setDuration(tieDur);
+    Note* note = firstNoteAtTick(score, firstTick, track);
+    EXPECT_TRUE(note);
+    score->select(note);
+    EditTie::cmdAddTie(score);
+    return score;
+}
+
+static void record_34692(const char* name, const Score* score)
+{
+    const InputState& is = score->inputState();
+    const Segment* last = is.lastSegment();
+    std::cout << "[RECORD 34692] " << name << ": tick=" << is.tick().toString().toStdString()
+              << " track=" << is.track()
+              << " lastSegment=" << (last ? last->tick().toString().toStdString() : "none") << std::endl;
+}
+
+TEST_F(Engraving_NoteTests, qaVoice1Control_34692)
+{
+    MasterScore* score = setupVoiceTie_34692(0, Fraction(8, 1), Fraction(0, 1), DurationType::V_HALF, DurationType::V_HALF,
+                                             NoteEntryMethod::DEFAULT);
+    record_34692("voice1Control", score);
+    EXPECT_EQ(score->inputState().tick(), Fraction(1, 1));
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaVoice3_34692)
+{
+    MasterScore* score = setupVoiceTie_34692(2, Fraction(8, 1), Fraction(0, 1), DurationType::V_HALF, DurationType::V_HALF,
+                                             NoteEntryMethod::DEFAULT);
+    record_34692("voice3", score);
+    EXPECT_EQ(score->inputState().tick(), Fraction(1, 1));
+    EXPECT_EQ(score->inputState().track(), 2u);
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaVoice4_34692)
+{
+    MasterScore* score = setupVoiceTie_34692(3, Fraction(8, 1), Fraction(0, 1), DurationType::V_HALF, DurationType::V_HALF,
+                                             NoteEntryMethod::DEFAULT);
+    record_34692("voice4", score);
+    EXPECT_EQ(score->inputState().tick(), Fraction(1, 1));
+    EXPECT_EQ(score->inputState().track(), 3u);
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaShorterTie_34692)
+{
+    MasterScore* score = setupVoiceTie_34692(1, Fraction(8, 1), Fraction(0, 1), DurationType::V_QUARTER, DurationType::V_QUARTER,
+                                             NoteEntryMethod::DEFAULT);
+    record_34692("shorterTie", score);
+    EXPECT_EQ(score->inputState().tick(), Fraction(1, 2));
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaCrossBarlinePartial_34692)
+{
+    // voice-2 quarter rest at 0, half at 1/4, tie a half: tied note 3/4 - 5/4, split across the barline
+    MasterScore* score = readScore_34692(1, Fraction(8, 1));
+    InputState& is = score->inputState();
+    is.setTrack(1);
+    is.setSegment(score->tick2segment(Fraction(0, 1), false, SegmentType::ChordRest));
+    is.setDuration(DurationType::V_QUARTER);
+    score->cmdEnterRest(DurationType::V_QUARTER);
+    addNote_34692(score, 1, Fraction(1, 4), DurationType::V_HALF);
+    Note* note = firstNoteAtTick(score, Fraction(1, 4), 1);
+    ASSERT_TRUE(note);
+    score->select(note);
+    EditTie::cmdAddTie(score);
+    record_34692("crossBarlinePartial", score);
+    EXPECT_EQ(score->inputState().tick(), Fraction(5, 4));
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaCrossBarlineFills_34692)
+{
+    // tied note 1/2 - 2/1 (dotted whole), split into a half and a whole
+    MasterScore* score = readScore_34692(1, Fraction(8, 1));
+    addNote_34692(score, 1, Fraction(0, 1), DurationType::V_HALF);
+    InputState& is = score->inputState();
+    TDuration dottedWhole(DurationType::V_WHOLE);
+    dottedWhole.setDots(1);
+    is.setDuration(dottedWhole);
+    Note* note = firstNoteAtTick(score, Fraction(0, 1), 1);
+    ASSERT_TRUE(note);
+    score->select(note);
+    EditTie::cmdAddTie(score);
+    record_34692("crossBarlineFills", score);
+    EXPECT_EQ(is.tick(), Fraction(2, 1));
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaRepitch_34692)
+{
+    MasterScore* score = readScore_34692(1, Fraction(8, 1));
+    addNote_34692(score, 1, Fraction(0, 1), DurationType::V_HALF);
+    addNote_34692(score, 1, Fraction(1, 2), DurationType::V_HALF);
+
+    InputState& is = score->inputState();
+    is.setNoteEntryMethod(NoteEntryMethod::REPITCH);
+    is.setSegment(score->tick2segment(Fraction(0, 1), false, SegmentType::ChordRest));
+    NoteInput::addPitch(score->transactionManager()->currentOrDummyTransaction(), score, 37, false, false);
+    Note* n = firstNoteAtTick(score, Fraction(0, 1), 1);
+    ASSERT_TRUE(n);
+    score->select(n);
+    EditTie::cmdAddTie(score);
+    record_34692("repitch", score);
+    EXPECT_EQ(is.tick(), Fraction(8, 1)); // re-pitch keeps jumping to the next chord (author decision)
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaRealtime_34692)
+{
+    MasterScore* score = setupVoiceTie_34692(1, Fraction(8, 1), Fraction(0, 1), DurationType::V_HALF, DurationType::V_HALF,
+                                             NoteEntryMethod::REALTIME_MANUAL);
+    record_34692("realtimeManual", score);
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaChangeDuration_34692)
+{
+    MasterScore* score = readScore_34692(1, Fraction(8, 1));
+    addNote_34692(score, 1, Fraction(0, 1), DurationType::V_HALF);
+    Note* note = firstNoteAtTick(score, Fraction(0, 1), 1);
+    ASSERT_TRUE(note);
+    score->select(note);
+    score->startCmd(TranslatableString::untranslatable("34692 change duration"));
+    EditDuration::doubleDuration(score->transactionManager()->currentOrDummyTransaction(), score);
+    score->endCmd();
+    record_34692("changeDuration", score);
+    ChordRest* cr = chordRestAtTick(score, Fraction(0, 1), 1);
+    std::cout << "[RECORD 34692] changeDuration: first note ticks="
+              << (cr ? cr->ticks().toString().toStdString() : "none") << std::endl;
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaLastMeasure_34692)
+{
+    MasterScore* score = setupVoiceTie_34692(1, Fraction(-1, 1), Fraction(31, 1), DurationType::V_HALF, DurationType::V_HALF,
+                                             NoteEntryMethod::DEFAULT);
+    record_34692("lastMeasure", score);
+    std::cout << "[RECORD 34692] lastMeasure: measures=" << score->nmeasures() << std::endl;
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaAddToChordAfterTie_34692)
+{
+    MasterScore* score = setupVoiceTie_34692(1, Fraction(8, 1), Fraction(0, 1), DurationType::V_HALF, DurationType::V_HALF,
+                                             NoteEntryMethod::DEFAULT);
+    record_34692("addToChordAfterTie (after T)", score);
+    // Shift+letter: the step-based addPitch adds to the selected note's chord (noteinput.cpp:1499)
+    NoteInput::addPitch(score->transactionManager()->currentOrDummyTransaction(), score, 37, true, false);
+    record_34692("addToChordAfterTie (after Shift+letter)", score);
+    ChordRest* far = chordRestAtTick(score, Fraction(8, 1), 1);
+    ChordRest* tied = chordRestAtTick(score, Fraction(1, 2), 1);
+    std::cout << "[RECORD 34692] addToChordAfterTie:"
+              << " m9ChordNotes=" << ((far && far->isChord()) ? toChord(far)->notes().size() : 0)
+              << " tiedChordNotes=" << ((tied && tied->isChord()) ? toChord(tied)->notes().size() : 0) << std::endl;
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaDeletedRestsGap_34692)
+{
+    MasterScore* score = readScore_34692(1, Fraction(8, 1));
+    addNote_34692(score, 1, Fraction(0, 1), DurationType::V_HALF);
+    ChordRest* rest = chordRestAtTick(score, Fraction(1, 2), 1);
+    std::cout << "[RECORD 34692] deletedRestsGap: element at 1/2 before delete="
+              << (rest ? rest->typeName() : "none") << std::endl;
+    if (rest && rest->isRest()) {
+        score->startCmd(TranslatableString::untranslatable("34692 delete rest"));
+        score->undoRemoveElement(rest);
+        score->endCmd();
+    }
+    InputState& is = score->inputState();
+    is.setDuration(DurationType::V_QUARTER);
+    Note* note = firstNoteAtTick(score, Fraction(0, 1), 1);
+    ASSERT_TRUE(note);
+    score->select(note);
+    EditTie::cmdAddTie(score);
+    record_34692("deletedRestsGap", score);
+    Note* tiedTo = note->tieFor() ? note->tieFor()->endNote() : nullptr;
+    std::cout << "[RECORD 34692] deletedRestsGap: tied note at tick="
+              << (tiedTo ? tiedTo->tick().toString().toStdString() : "none") << std::endl;
+    delete score;
+}
+
+TEST_F(Engraving_NoteTests, qaGraceGuard_34692)
+{
+    MasterScore* score = readScore_34692(1, Fraction(8, 1));
+    addNote_34692(score, 1, Fraction(0, 1), DurationType::V_HALF);
+    addNote_34692(score, 1, Fraction(1, 2), DurationType::V_HALF);
+    ChordRest* second = chordRestAtTick(score, Fraction(1, 2), 1);
+    ASSERT_TRUE(second && second->isChord());
+    Chord* chord = toChord(second);
+    score->startCmd(TranslatableString::untranslatable("34692 grace"));
+    score->setGraceNote(chord, chord->upNote()->pitch(), NoteType::APPOGGIATURA, Constants::DIVISION / 2);
+    score->endCmd();
+    ASSERT_FALSE(chord->graceNotes().empty());
+    Note* gn = chord->graceNotes().front()->notes().front();
+    score->select(gn);
+    score->startCmd(TranslatableString::untranslatable("34692 change grace duration"));
+    EditDuration::doubleDuration(score->transactionManager()->currentOrDummyTransaction(), score);
+    score->endCmd();
+    record_34692("graceGuard", score);
     delete score;
 }
 
